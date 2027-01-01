@@ -858,7 +858,10 @@ function pickLetter(): Promise<string | null> {
       e.preventDefault();
       e.stopPropagation();
     };
+    // Phones send a click after the tap that opened this; it lands on the sheet and must not count.
+    const opened = performance.now();
     bg.addEventListener("click", (e) => {
+      if (performance.now() - opened < 450) return;
       const button = (e.target as Element).closest<HTMLElement>("button");
       if (e.target === bg || button?.hasAttribute("data-cancel")) done(null);
       else if (button?.dataset.l) done(button.dataset.l);
