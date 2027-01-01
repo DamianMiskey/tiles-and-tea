@@ -5,3 +5,4 @@ public/style-*.css
 public/index.html
 public/words.txt
 .dev.vars
+data/*.bin

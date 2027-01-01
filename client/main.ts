@@ -4,6 +4,7 @@
  */
 import { CENTER, COUNTS, evaluate, PREMIUMS, RACK, SIZE, VALUES, type Place, type Result } from "../shared/rules.ts";
 import type { Action, Move, View } from "../shared/game.ts";
+import { BOTS, type Level } from "../shared/bot.ts";
 
 const app = document.getElementById("app")!;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -34,6 +35,23 @@ function remember(game: Saved) {
     // Private browsing: the link itself still works.
   }
 }
+
+const NAME = "tt-name";
+const stored = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const store = (key: string, value: string | null) => {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // Not remembered; nothing else breaks.
+  }
+};
 
 /* ---------- Talking to the server ---------- */
 
@@ -79,9 +97,17 @@ function home() {
       .join("")}</ul></section>` : ""}
     <section class="card">
       <h2>Start a new game</h2>
+      <div class="modes" role="group" aria-label="Who to play">
+        <button type="button" class="mode on" data-mode="person" aria-pressed="true">A person</button>
+        <button type="button" class="mode" data-mode="bot" aria-pressed="false">The computer</button>
+      </div>
       <form id="create" class="create">
-        <label>Your name<input name="me" maxlength="20" autocomplete="given-name" required></label>
-        <label>Who are you playing?<input name="them" maxlength="20" required></label>
+        <label>Your name<input name="me" maxlength="20" autocomplete="given-name" required value="${esc(stored(NAME) ?? "")}"></label>
+        <label data-for="person">Who are you playing?<input name="them" maxlength="20" required></label>
+        <fieldset class="levels" data-for="bot" hidden>
+          <legend>Pick your opponent</legend>
+          ${(Object.keys(BOTS) as Level[]).map((l) => `<label class="level"><input type="radio" name="level" value="${l}"${l === "medium" ? " checked" : ""}><span><strong>${BOTS[l].name}</strong><small>${BOTS[l].blurb}</small></span></label>`).join("")}
+        </fieldset>
         <button class="primary">Start the game</button>
         <p class="error" id="createError" hidden></p>
       </form>
@@ -118,17 +144,36 @@ function home() {
 
   const form = document.getElementById("create") as HTMLFormElement;
   const error = document.getElementById("createError")!;
+  let mode: "person" | "bot" = "person";
+  app.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((b) =>
+    b.addEventListener("click", () => {
+      mode = b.dataset.mode as typeof mode;
+      app.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((x) => {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      });
+      form.querySelectorAll<HTMLElement>("[data-for]").forEach((el) => (el.hidden = el.dataset.for !== mode));
+      form.querySelector<HTMLInputElement>("input[name=them]")!.disabled = mode === "bot";
+    }),
+  );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const data = new FormData(form);
-    const me = String(data.get("me")).trim(), them = String(data.get("them")).trim();
-    const button = form.querySelector("button")!;
+    const me = String(data.get("me")).trim(), them = String(data.get("them") ?? "").trim();
+    const level = mode === "bot" ? (String(data.get("level")) as Level) : null;
+    store(NAME, me);
+    const button = form.querySelector<HTMLButtonElement>("button.primary")!;
     button.disabled = true;
     error.hidden = true;
     try {
-      const res = await fetch("/api/games", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ me, them }) });
+      const res = await fetch("/api/games", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(level ? { me, level } : { me, them }) });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error ?? "Couldn't start the game.");
+      if (level) {
+        remember({ id: body.id, secret: body.secrets[0], me, them: BOTS[level].name });
+        location.href = `/g/${body.id}/${body.secrets[0]}`;
+        return;
+      }
       const mine = `/g/${body.id}/${body.secrets[0]}`;
       const theirs = `${location.origin}/g/${body.id}/${body.secrets[1]}`;
       remember({ id: body.id, secret: body.secrets[0], me, them, theirLink: theirs });
@@ -202,6 +247,7 @@ function game(id: string, secret: string) {
       <div class="preview" id="preview" aria-live="polite"></div>
       <div class="rack" id="rack" aria-label="Your tiles"></div>
       <div class="actions" id="actions"></div>
+      <div class="alerts" id="alerts" hidden></div>
       <details class="more" id="more">
         <summary>Moves, tiles left and more</summary>
         <div id="moreBody"></div>
@@ -281,6 +327,78 @@ function game(id: string, secret: string) {
     }
     if (before?.over === null && next.over) confirming = null;
     render();
+    if (!before) renderAlerts();
+    // The computer answers over the socket; check by hand in case the socket is down.
+    clearTimeout(botTimer);
+    if (next.bot && !next.over && next.turn === next.bot.seat) botTimer = window.setTimeout(() => api(id, secret).then(apply, () => {}), 6000);
+  }
+  let botTimer = 0;
+
+  /* --- Turn alerts (Web Push) --- */
+
+  const ALERTS = `tt-alerts-${id}`;
+  let pushKey: Uint8Array<ArrayBuffer> | null = null;
+  fetch("/api/push-key")
+    .then((r) => r.json())
+    .then((b: { key?: string }) => {
+      if (!b.key) return;
+      const raw = atob(b.key.replace(/-/g, "+").replace(/_/g, "/"));
+      pushKey = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+      renderAlerts();
+    })
+    .catch(() => {});
+
+  async function renderAlerts() {
+    const box = $("#alerts");
+    if (!v || v.bot) return void (box.hidden = true);
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+    const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    box.hidden = false;
+    if (!supported) {
+      if (ios && !standalone) box.innerHTML = `<p><strong>Want a nudge when it's your turn?</strong> Tap <b>Share</b>, then <b>Add to Home Screen</b>. Open Tiles &amp; Tea from your home screen and turn alerts on there.</p>`;
+      else box.hidden = true;
+      return;
+    }
+    if (Notification.permission === "denied") {
+      box.innerHTML = `<p>Turn alerts are blocked for this site. You can allow them in your browser or phone settings.</p>`;
+      return;
+    }
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    const on = !!subscription && Notification.permission === "granted" && stored(ALERTS) === subscription.endpoint;
+    box.innerHTML = on
+      ? `<p><span class="bell" aria-hidden="true"></span>We'll tell you when it's your turn.</p><button class="quiet" data-alerts="off">Turn off</button>`
+      : `<p><span class="bell" aria-hidden="true"></span>Get a notification when ${esc(them())} has played.</p><button data-alerts="on"${pushKey ? "" : " disabled"}>Turn on</button>`;
+  }
+
+  async function post(body: object) {
+    const res = await fetch(`/api/games/${id}`, { method: "POST", headers: { "x-seat": secret, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error ?? "Couldn't reach the game.");
+  }
+
+  async function alerts(turnOn: boolean) {
+    try {
+      if (turnOn) {
+        // Asked first, straight from the tap, which is what iPhones require.
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") throw new Error("Alerts weren't allowed, so we can't send them.");
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = (await registration.pushManager.getSubscription()) ?? (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey! }));
+        await post({ type: "subscribe", sub: subscription.toJSON() });
+        store(ALERTS, subscription.endpoint);
+        flash("Alerts on. We'll tell you when it's your turn.");
+      } else {
+        const subscription = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+        if (subscription) await post({ type: "unsubscribe", endpoint: subscription.endpoint });
+        store(ALERTS, null);
+        flash("Alerts off for this game.");
+      }
+    } catch (err) {
+      flash((err as Error).message || "Couldn't change alerts.", true);
+    }
+    renderAlerts();
   }
 
   /* --- Moves --- */
@@ -521,7 +639,7 @@ function game(id: string, secret: string) {
     if (v.over) {
       const { winner } = v.over;
       status.textContent = winner === null ? "It's a draw" : winner === v.seat ? "You won!" : `${v.names[winner]} won`;
-    } else status.textContent = mine() ? "Your turn" : `Waiting for ${them()}`;
+    } else status.textContent = mine() ? "Your turn" : v.bot ? `${them()} is thinking…` : `Waiting for ${them()}`;
     status.className = `status${mine() ? " go" : ""}`;
     status.insertAdjacentHTML("beforeend", `<span class="bag">${plural(v.bag, "tile")} in the bag</span>`);
     document.title = `${mine() ? "Your turn · " : ""}Tiles & Tea`;
@@ -627,6 +745,12 @@ function game(id: string, secret: string) {
   const savedGame = () => saved().find((g) => g.id === id);
 
   app.addEventListener("click", (e) => {
+    const toggle = (e.target as Element).closest<HTMLButtonElement>("[data-alerts]");
+    if (toggle) {
+      toggle.disabled = true;
+      alerts(toggle.dataset.alerts === "on");
+      return;
+    }
     const act = (e.target as Element).closest<HTMLElement>("[data-act]")?.dataset.act;
     if (!act || !v) return;
     if (act !== "pass" && act !== "resign") confirming = null;
@@ -744,6 +868,8 @@ function pickLetter(): Promise<string | null> {
     bg.querySelector("button")!.focus();
   });
 }
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 const route = location.pathname.match(/^\/g\/([a-z2-9]{10})\/([a-z2-9]{16})\/?$/);
 if (route) game(route[1], route[2]);

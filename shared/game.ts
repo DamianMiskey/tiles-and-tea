@@ -3,6 +3,7 @@
  * per game; each player only ever sees their own View of it.
  */
 import { evaluate, fullBag, RACK, rackValue, SIZE, type Board, type Place } from "./rules.ts";
+import type { Level } from "./bot.ts";
 
 export type Seat = 0 | 1;
 export type Pair<T> = [T, T];
@@ -32,6 +33,8 @@ export type State = {
   /** Games won by each player across rematches. */
   tally: Pair<number>;
   round: number;
+  /** Set when one seat is the computer. */
+  bot?: { seat: Seat; level: Level };
 };
 
 export type View = Omit<State, "secrets" | "racks" | "bag"> & { seat: Seat; rack: string[]; theirs: number; bag: number };

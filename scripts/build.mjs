@@ -1,6 +1,7 @@
 // Bundles the page into ./public with content-hashed names, so browsers can cache them forever.
 import { build } from "esbuild";
 import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { buildDawg } from "./dawg.mjs";
 
 const out = new URL("../public/", import.meta.url);
 for (const f of readdirSync(out)) if (/^(app|style)-.*\.(js|css)$/.test(f)) rmSync(new URL(f, out));
@@ -16,4 +17,9 @@ const page = readFileSync(new URL("../client/index.html", import.meta.url), "utf
   .replace("%CSS%", names.find((n) => n.endsWith(".css")));
 writeFileSync(new URL("index.html", out), page);
 copyFileSync(new URL("../data/words.txt", import.meta.url), new URL("words.txt", out));
+// The word lists, packed for the server and the computer player.
+for (const name of ["words", "common"]) {
+  const list = readFileSync(new URL(`../data/${name}.txt`, import.meta.url), "utf8").trim().split("\n");
+  writeFileSync(new URL(`../data/${name}.bin`, import.meta.url), buildDawg(list));
+}
 console.log("built", names.join(" "));
