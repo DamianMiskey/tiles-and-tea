@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+public/app-*.js
+public/style-*.css
+public/index.html
+public/words.txt
+.dev.vars
