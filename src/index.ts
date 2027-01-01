@@ -176,6 +176,8 @@ export class Game extends DurableObject<Env> {
     const to = other(by);
     const all = (await this.ctx.storage.get<Devices>("devices")) ?? [[], []];
     if (!all[to].length || !this.env.VAPID_PRIVATE_JWK) return;
+    // They have the board open and just watched it happen; no need to buzz.
+    if (this.ctx.getWebSockets(String(to)).some((ws) => ws.readyState === WebSocket.OPEN)) return console.log("alert skipped: board open");
     const name = s.names[by];
     let title: string, body: string;
     if (rematch) {
@@ -193,6 +195,7 @@ export class Game extends DurableObject<Env> {
     const vapid: Vapid = { publicKey: this.env.VAPID_PUBLIC, privateJwk: this.env.VAPID_PRIVATE_JWK, subject: "https://words.djmiskey.com" };
     const message = { title, body, url: `/g/${id}/${s.secrets[to]}`, tag: id };
     const results = await Promise.all(all[to].map((d) => send(d, message, vapid).catch((err) => (console.log("push failed", String(err)), 0))));
+    console.log("alert sent", results.join());
     for (const [k, status] of results.entries()) if (status < 200 || status > 299) console.log("push refused", status, new URL(all[to][k].endpoint).host);
     const gone = all[to].filter((_, k) => results[k] === 404 || results[k] === 410);
     if (gone.length) {

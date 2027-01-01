@@ -803,7 +803,8 @@ function game(id: string, secret: string) {
   setInterval(() => socket?.readyState === WebSocket.OPEN && socket.send("ping"), 25000);
   // Phones close sockets in the background; catch up as soon as the page is back.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
+    // Leaving the page drops the live connection at once, so the game knows to send alerts instead.
+    if (document.visibilityState !== "visible") return void socket?.close(1000, "hidden");
     connect();
     api(id, secret).then(apply, () => {});
   });
