@@ -14,5 +14,5 @@ A slow, friendly word game for two, at https://words.djmiskey.com.
 npm install
 npm test          # rules and a whole game
 npm run dev       # http://localhost:8787
-npm run deploy    # builds and deploys
+npm run deploy    # builds and deploys (pushing to main also deploys, via Workers Builds)
 ```
